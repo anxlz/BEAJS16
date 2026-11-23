@@ -1,3 +1,4 @@
+import { Types } from "mongoose";
 import { FollowActionEnum, FollowStatusEnum, NotificationTypeEnum, ProviderEnum } from "../../common/enum/index.js";
 import {
     BadRequestException,
@@ -5,15 +6,17 @@ import {
     NotFoundException
 } from "../../common/exception/index.js";
 import type { IUser, RawDocument } from "../../common/interface/index.js";
-import { UserRepository } from "../../common/repository/index.js";
+import { FriendRequestRepository, UserRepository } from "../../common/repository/index.js";
 import { compare, decryption, encryption, hash } from "../../common/security/index.js";
 import { notificationsService, type NotificationsService } from "../notification/notification.service.js";
 import type {
     ChangePasswordDto,
     FcmTokenDto,
     IBasicUser,
+    IFriendRequestItem,
     IPaginated,
     ListConnectionsDto,
+    ListFriendRequestsDto,
     RespondFollowRequestDto,
     SearchUsersDto,
     SuggestionsDto,
@@ -21,9 +24,7 @@ import type {
     UpdateSettingsDto
 } from "./dto/index.js";
 
-type Connection = "followers" | "following" | "followRequests";
-
-const MAX_FCM_TOKENS = 10;
+type Connection = "followers" | "following" | "followRequests" | "friends";
 
 const BASIC_FIELDS = "firstName lastName image isPrivate followers following followRequests confirmEmail";
 
@@ -34,7 +35,8 @@ const nameRegex = (text: string) => ({ $regex: escapeRegex(text), $options: "i" 
 export class UserService {
     constructor(
         private readonly userRepository: UserRepository = new UserRepository(),
-        private readonly notifications: NotificationsService = notificationsService
+        private readonly notifications: NotificationsService = notificationsService,
+        private readonly friendRequestRepository: FriendRequestRepository = new FriendRequestRepository()
     ) {}
 
     private followStatusOf(user: RawDocument<IUser>, viewerId: string): FollowStatusEnum {
@@ -338,15 +340,128 @@ export class UserService {
 
     // ---------- 5. Push notification tokens ----------
     async saveFcmToken(userId: string, dto: FcmTokenDto) {
-        // Remove Then Push
-        await this.userRepository.updateOne({ _id: userId }, { $pull: { fcmTokens: dto.token } });
-        await this.userRepository.updateOne({ _id: userId }, { $push: { fcmTokens: { $each: [dto.token], $slice: -MAX_FCM_TOKENS } } });
+        await this.userRepository.addFcmToken(userId, dto.token);
         return { saved: true };
     }
 
     async removeFcmToken(userId: string, dto: FcmTokenDto) {
-        await this.userRepository.updateOne({ _id: userId }, { $pull: { fcmTokens: dto.token } });
+        await this.userRepository.removeFcmToken(userId, dto.token);
         return { removed: true };
+    }
+
+    // ---------- 6. Friend requests ----------
+    async sendFriendRequest(userId: string, targetId: string) {
+        if (userId === targetId) {
+            throw new BadRequestException("You cannot send a friend request to yourself");
+        }
+        const target = await this.userRepository.findById(targetId, "confirmEmail friends", { lean: true });
+        if (!target || !target.confirmEmail) {
+            throw new NotFoundException("User not found");
+        }
+        if (hasId(target.friends, userId)) {
+            throw new ConflictException("You are already friends");
+        }
+
+        // Check Both Directions
+        const existing = await this.friendRequestRepository.findOne(
+            { $or: [{ createdBy: userId, sendTo: targetId }, { createdBy: targetId, sendTo: userId }] },
+            undefined,
+            { lean: true }
+        );
+        if (existing) {
+            throw new ConflictException(
+                String(existing.createdBy) === userId ? "Friend request already sent" : "This user already sent you a friend request"
+            );
+        }
+
+        const request = await this.friendRequestRepository.create({
+            createdBy: new Types.ObjectId(userId),
+            sendTo: new Types.ObjectId(targetId)
+        });
+        await this.notifications.notify({
+            recipientId: targetId,
+            senderId: userId,
+            type: NotificationTypeEnum.FRIEND_REQUEST,
+            targetId: userId
+        });
+        return { id: String(request._id), status: "pending" };
+    }
+
+    async acceptFriendRequest(userId: string, requestId: string) {
+        // Only The Receiver
+        const request = await this.friendRequestRepository.findOne(
+            { _id: requestId, sendTo: userId, acceptedAt: { $exists: false } },
+            undefined,
+            { lean: true }
+        );
+        if (!request) {
+            throw new NotFoundException("Friend request not found");
+        }
+
+        const senderId = String(request.createdBy);
+        await this.friendRequestRepository.updateOne({ _id: requestId }, { $set: { acceptedAt: new Date() } });
+        await Promise.all([
+            this.userRepository.updateOne({ _id: userId }, { $addToSet: { friends: senderId } }),
+            this.userRepository.updateOne({ _id: senderId }, { $addToSet: { friends: userId } })
+        ]);
+        await this.notifications.removeFriendRequest(userId, senderId);
+        await this.notifications.notify({
+            recipientId: senderId,
+            senderId: userId,
+            type: NotificationTypeEnum.FRIEND_ACCEPTED,
+            targetId: userId
+        });
+        return { id: requestId, status: "accepted", friendId: senderId };
+    }
+
+    // Cancel Or Reject
+    async deleteFriendRequest(userId: string, requestId: string) {
+        const request = await this.friendRequestRepository.findOne(
+            { _id: requestId, acceptedAt: { $exists: false }, $or: [{ createdBy: userId }, { sendTo: userId }] },
+            undefined,
+            { lean: true }
+        );
+        if (!request) {
+            throw new NotFoundException("Friend request not found");
+        }
+
+        await this.friendRequestRepository.deleteOne({ _id: requestId });
+        await this.notifications.removeFriendRequest(String(request.sendTo), String(request.createdBy));
+        return { id: requestId, status: String(request.createdBy) === userId ? "canceled" : "rejected" };
+    }
+
+    async listFriendRequests(userId: string, dto: ListFriendRequestsDto): Promise<IPaginated<IFriendRequestItem>> {
+        // Received Or Sent
+        const mine = dto.type === "sent" ? "createdBy" : "sendTo";
+        const other = dto.type === "sent" ? "sendTo" : "createdBy";
+        const filter = { [mine]: userId, acceptedAt: { $exists: false } };
+
+        const [total, requests] = await Promise.all([
+            this.friendRequestRepository.countDocuments(filter),
+            this.friendRequestRepository.find(filter, undefined, {
+                lean: true,
+                sort: { createdAt: -1 },
+                skip: (dto.page - 1) * dto.limit,
+                limit: dto.limit
+            })
+        ]);
+
+        const users = await this.userRepository.find({ _id: { $in: requests.map((request) => request[other]) } }, "firstName lastName image", {
+            lean: true
+        });
+        const userMap = new Map(
+            users.map((user) => [String(user._id), { id: String(user._id), username: `${user.firstName} ${user.lastName}`, image: user.image ?? null }])
+        );
+        return {
+            total,
+            page: dto.page,
+            limit: dto.limit,
+            items: requests.map((request) => ({
+                id: String(request._id),
+                createdAt: request.createdAt,
+                user: userMap.get(String(request[other])) ?? null
+            }))
+        };
     }
 }
 

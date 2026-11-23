@@ -1,10 +1,11 @@
 import { unlink } from "node:fs/promises";
 import { Types } from "mongoose";
-import { StorageApproachEnum } from "../../common/enum/index.js";
+import { NotificationTypeEnum, PrivacyEnum, StorageApproachEnum } from "../../common/enum/index.js";
 import { BadRequestException, ForbiddenException, NotFoundException } from "../../common/exception/index.js";
 import type { IPost, RawDocument } from "../../common/interface/index.js";
 import { CommentRepository, PostRepository, UserRepository } from "../../common/repository/index.js";
-import { cloudService } from "../../common/service/index.js";
+import { cloudService, PostAccessService } from "../../common/service/index.js";
+import { createOtp } from "../../common/utils/index.js";
 import { notificationsService, type NotificationsService } from "../notification/notification.service.js";
 import type { CreatePostDto, FeedDto, UpdatePostDto } from "./dto/index.js";
 
@@ -13,7 +14,8 @@ export class PostService {
         private readonly postRepository: PostRepository = new PostRepository(),
         private readonly commentRepository: CommentRepository = new CommentRepository(),
         private readonly userRepository: UserRepository = new UserRepository(),
-        private readonly notifications: NotificationsService = notificationsService
+        private readonly notifications: NotificationsService = notificationsService,
+        private readonly postAccess: PostAccessService = new PostAccessService(postRepository, userRepository)
     ) {}
 
     private async toPost(post: RawDocument<IPost>) {
@@ -27,6 +29,9 @@ export class PostService {
             id: String(post._id),
             content: post.content ?? null,
             attachments,
+            mentions: (post.mentions ?? []).map(String),
+            allowShare: post.allowShare ?? true,
+            privacy: post.privacy ?? PrivacyEnum.PUBLIC,
             userId: String(post.userId),
             createdAt: post.createdAt,
             updatedAt: post.updatedAt
@@ -34,11 +39,11 @@ export class PostService {
     }
 
     // Upload Files
-    private async uploadFiles(userId: string, files: Express.Multer.File[]) {
+    private async uploadFiles(folder: string | number, files: Express.Multer.File[]) {
         try {
             return await cloudService.uploadAssets({
                 storageApproach: StorageApproachEnum.DISK,
-                path: `post/${userId}`,
+                path: `post/${folder}`,
                 files
             });
         } finally {
@@ -65,17 +70,58 @@ export class PostService {
         return post;
     }
 
+    // Notify Mentions
+    private async notifyMentions(authorId: string, postId: string, privacy: PrivacyEnum, mentions: string[] = []) {
+        if (!mentions.length || privacy === PrivacyEnum.ONLY_ME) return;
+
+        // Friends Only
+        let recipients = mentions;
+        if (privacy === PrivacyEnum.FRIENDS) {
+            const author = await this.userRepository.findById(authorId, "friends", { lean: true });
+            const friends = (author?.friends ?? []).map(String);
+            recipients = mentions.filter((id) => friends.includes(id));
+        }
+
+        await Promise.all(
+            recipients.map((recipientId) =>
+                this.notifications.notify({
+                    recipientId,
+                    senderId: authorId,
+                    type: NotificationTypeEnum.MENTION,
+                    targetId: postId
+                })
+            )
+        );
+    }
+
     // ---------- 1. Create Post ----------
     async createPost(userId: string, dto: CreatePostDto, files: Express.Multer.File[] = []) {
-        if (!dto.content && !files.length) {
+        const { content, mentions, allowShare = true, privacy = PrivacyEnum.PUBLIC } = dto;
+        if (!content && !files.length) {
             throw new BadRequestException("Post needs content or attachments");
         }
-        const attachments = await this.uploadFiles(userId, files);
+
+        // Mentioned Accounts Exist
+        if (mentions?.length) {
+            const found = await this.userRepository.find({ _id: { $in: mentions } }, "_id", { lean: true });
+            if (found.length !== mentions.length) {
+                throw new NotFoundException("Some of mentioned account not exist");
+            }
+        }
+
+        const folderId = createOtp();
+        const attachments = await this.uploadFiles(folderId, files);
         const post = await this.postRepository.create({
-            content: dto.content,
+            folderId,
+            content,
             attachments,
+            mentions: mentions?.map((id) => new Types.ObjectId(id)),
+            allowShare,
+            privacy,
             userId: new Types.ObjectId(userId)
         });
+
+        await this.notifyMentions(userId, String(post._id), privacy, mentions);
         return await this.toPost(post.toObject());
     }
 
@@ -87,9 +133,15 @@ export class PostService {
 
     // ---------- 2.1 Get Feed ----------
     async getFeed(userId: string, dto: FeedDto) {
-        // Own And Following
-        const viewer = await this.userRepository.findById(userId, "following", { lean: true });
-        const filter = { userId: { $in: [...(viewer?.following ?? []), new Types.ObjectId(userId)] } };
+        // Own, Following, Friends
+        const viewer = await this.userRepository.findById(userId, "following friends", { lean: true });
+        const filter = {
+            $or: [
+                { userId: new Types.ObjectId(userId) },
+                { userId: { $in: viewer?.following ?? [] }, privacy: PrivacyEnum.PUBLIC },
+                { userId: { $in: viewer?.friends ?? [] }, privacy: { $in: [PrivacyEnum.PUBLIC, PrivacyEnum.FRIENDS] } }
+            ]
+        };
 
         const [total, posts] = await Promise.all([
             this.postRepository.countDocuments(filter),
@@ -109,11 +161,8 @@ export class PostService {
     }
 
     // ---------- 3. Get Single Post ----------
-    async getPost(postId: string) {
-        const post = await this.postRepository.findById(postId, undefined, { lean: true });
-        if (!post) {
-            throw new NotFoundException("Post not found");
-        }
+    async getPost(viewerId: string, postId: string) {
+        const post = await this.postAccess.getVisiblePost(viewerId, postId);
         return await this.toPost(post);
     }
 
@@ -126,7 +175,7 @@ export class PostService {
 
         const update: Record<string, unknown> = {};
         if (dto.content) update.content = dto.content;
-        if (files.length) update.attachments = await this.uploadFiles(userId, files);
+        if (files.length) update.attachments = await this.uploadFiles(post.folderId ?? userId, files);
 
         await this.postRepository.updateOne({ _id: postId }, { $set: update });
 
@@ -134,7 +183,7 @@ export class PostService {
         if (files.length) {
             await this.deleteFiles(post.attachments ?? []);
         }
-        return await this.getPost(postId);
+        return await this.getPost(userId, postId);
     }
 
     // ---------- 5. Delete Post ----------

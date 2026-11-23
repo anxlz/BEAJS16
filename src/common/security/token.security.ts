@@ -27,6 +27,11 @@ export const UserRevokeSessionKey = ({ userId, sid }: { userId: string; sid: str
     return `User::${userId}::Revoke_Session::${sid}`;
 };
 
+// Session FCM Key
+export const UserFcmKey = ({ userId, sid }: { userId: string; sid: string }): string => {
+    return `User::${userId}::Fcm::${sid}`;
+};
+
 export const generateToken = ({
     userId,
     sid,
@@ -78,8 +83,15 @@ export const decodeToken = async ({ token, tokenType }: { token: string; tokenTy
     return { user, payload };
 };
 
-export const createLoginCredentials = ({ userId, issuer }: { userId: string; issuer: string }) => {
-    const sid = randomUUID();
+export const createLoginCredentials = ({
+    userId,
+    issuer,
+    sid = randomUUID()
+}: {
+    userId: string;
+    issuer: string;
+    sid?: string;
+}) => {
     return {
         access_token: generateToken({ userId, sid, tokenType: TokenTypeEnum.ACCESS, issuer }),
         refresh_token: generateToken({ userId, sid, tokenType: TokenTypeEnum.REFRESH, issuer })

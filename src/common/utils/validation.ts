@@ -11,5 +11,13 @@ export const generalValidationFields = {
     password: z.string().min(6).max(64),
     phone: z.string().regex(phoneRegex, "enter a valid egyptian phone number, like 01012345678"),
     otp: z.coerce.string().regex(/^\d{6}$/, "otp must be 6 digits"),
-    objectId: z.string().regex(objectIdRegex, "invalid id")
+    objectId: z.string().regex(objectIdRegex, "invalid id"),
+    fcmToken: z.string().trim().min(20).max(4096),
+    // Multer File Shape
+    file: z.looseObject({
+        fieldname: z.string(),
+        originalname: z.string(),
+        mimetype: z.string(),
+        size: z.number()
+    })
 };

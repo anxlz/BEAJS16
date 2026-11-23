@@ -8,9 +8,12 @@ import type { INotifyInput, ListNotificationsDto } from "./dto/index.js";
 
 const NOTIFICATION_TEXT: Record<NotificationTypeEnum, (name: string) => string> = {
     [NotificationTypeEnum.COMMENT]: (name) => `${name} commented on your post`,
+    [NotificationTypeEnum.MENTION]: (name) => `${name} mentioned you in a post`,
     [NotificationTypeEnum.FOLLOW]: (name) => `${name} started following you`,
     [NotificationTypeEnum.FOLLOW_REQUEST]: (name) => `${name} requested to follow you`,
-    [NotificationTypeEnum.FOLLOW_ACCEPTED]: (name) => `${name} accepted your follow request`
+    [NotificationTypeEnum.FOLLOW_ACCEPTED]: (name) => `${name} accepted your follow request`,
+    [NotificationTypeEnum.FRIEND_REQUEST]: (name) => `${name} sent you a friend request`,
+    [NotificationTypeEnum.FRIEND_ACCEPTED]: (name) => `${name} accepted your friend request`
 };
 
 export class NotificationsService {
@@ -93,10 +96,26 @@ export class NotificationsService {
         }
     }
 
+    // Friend Request Closed
+    async removeFriendRequest(recipientId: string, senderId: string): Promise<void> {
+        try {
+            await this.notificationRepository.deleteMany({
+                recipient_id: recipientId,
+                sender_id: senderId,
+                type: NotificationTypeEnum.FRIEND_REQUEST
+            });
+        } catch (error) {
+            console.log("Notification cleanup failed:", (error as Error).message);
+        }
+    }
+
     // Post Deleted Forever
     async removePostNotifications(postId: string): Promise<void> {
         try {
-            await this.notificationRepository.deleteMany({ target_id: postId, type: NotificationTypeEnum.COMMENT });
+            await this.notificationRepository.deleteMany({
+                target_id: postId,
+                type: { $in: [NotificationTypeEnum.COMMENT, NotificationTypeEnum.MENTION] }
+            });
         } catch (error) {
             console.log("Notification cleanup failed:", (error as Error).message);
         }

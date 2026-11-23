@@ -2,7 +2,7 @@ import { z } from "zod";
 import { FollowActionEnum } from "../../common/enum/index.js";
 import { generalValidationFields } from "../../common/utils/validation.js";
 
-const { username, phone, password, objectId } = generalValidationFields;
+const { username, phone, password, objectId, fcmToken: fcmTokenField } = generalValidationFields;
 
 const userIdParams = z.strictObject({ userId: objectId });
 
@@ -63,5 +63,13 @@ export const changePassword = z.object({
 });
 
 export const fcmToken = z.object({
-    body: z.strictObject({ token: z.string().trim().min(20).max(4096) })
+    body: z.strictObject({ token: fcmTokenField })
+});
+
+export const listFriendRequests = z.object({
+    query: z.strictObject({ type: z.enum(["received", "sent"]).default("received"), page, limit })
+});
+
+export const friendRequestIdOnly = z.object({
+    params: z.strictObject({ requestId: objectId })
 });

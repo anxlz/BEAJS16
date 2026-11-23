@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { REFRESH_TOKEN_EXPIRES_IN } from "../../config.js";
 import { EmailSubjectEnum, LogoutEnum, ProviderEnum } from "../../common/enum/index.js";
 import {
     ConflictException,
@@ -15,6 +17,7 @@ import {
     encryption,
     hash,
     sendEmailOtp,
+    UserFcmKey,
     verifyEmailOtp,
     verifyGoogleToken
 } from "../../common/security/index.js";
@@ -48,6 +51,21 @@ export class AuthenticationService {
         private readonly userRepository: UserRepository = new UserRepository(),
         private readonly cache: CacheService = cacheService
     ) {}
+
+    // New Login Session
+    private async createSession(userId: string, issuer: string, fcmToken?: string) {
+        const sid = randomUUID();
+        if (fcmToken) {
+            // Never Blocks Login
+            try {
+                await this.userRepository.addFcmToken(userId, fcmToken);
+                await this.cache.set({ key: UserFcmKey({ userId, sid }), value: fcmToken, ttl: REFRESH_TOKEN_EXPIRES_IN });
+            } catch (error) {
+                console.log("FCM token not saved:", (error as Error).message);
+            }
+        }
+        return createLoginCredentials({ userId, issuer, sid });
+    }
 
     // 1. Registration
     async signup(dto: SignupDto) {
@@ -137,7 +155,7 @@ export class AuthenticationService {
         }
 
         await this.cache.del({ key: LoginTrailsKey(email) });
-        return createLoginCredentials({ userId: String(user._id), issuer });
+        return await this.createSession(String(user._id), issuer, dto.fcmToken);
     }
 
     // 5. OAuth 2.0 (Google sign-in)
@@ -155,26 +173,47 @@ export class AuthenticationService {
                 provider: ProviderEnum.GOOGLE,
                 confirmEmail: new Date()
             });
-            return createLoginCredentials({ userId: String(created._id), issuer });
+            return await this.createSession(String(created._id), issuer, dto.fcmToken);
         }
 
         // Google already verified this email
         if (!user.confirmEmail) {
             await this.userRepository.updateOne({ _id: user._id }, { $set: { confirmEmail: new Date() } });
         }
-        return createLoginCredentials({ userId: String(user._id), issuer });
+        return await this.createSession(String(user._id), issuer, dto.fcmToken);
     }
 
     // 3. Token refreshing (old session is revoked, a new one is created)
     async rotateToken({ user, payload }: { user: RawDocument<IUser>; payload: ITokenPayload }, issuer: string) {
         await createRevokeSession({ payload });
-        return createLoginCredentials({ userId: String(user._id), issuer });
+
+        // Keep Device Token
+        const userId = String(user._id);
+        const sid = randomUUID();
+        const oldKey = UserFcmKey({ userId, sid: payload.sid });
+        const fcmToken = await this.cache.get({ key: oldKey });
+        if (fcmToken) {
+            await this.cache.set({ key: UserFcmKey({ userId, sid }), value: fcmToken, ttl: REFRESH_TOKEN_EXPIRES_IN });
+            await this.cache.del({ key: oldKey });
+        }
+        return createLoginCredentials({ userId, issuer, sid });
     }
 
     // 3. Token revocation
     async logout({ user, payload }: { user: RawDocument<IUser>; payload: ITokenPayload }, dto: LogoutDto) {
+        const userId = String(user._id);
         if (dto.action === LogoutEnum.ALL) {
-            await this.userRepository.updateOne({ _id: user._id }, { $set: { changeCredentialsTime: new Date() } });
+            // Clear All Tokens
+            await this.userRepository.updateOne({ _id: user._id }, { $set: { changeCredentialsTime: new Date(), fcmTokens: [] } });
+            await this.cache.del({ key: await this.cache.keys({ prefix: UserFcmKey({ userId, sid: "" }) }) });
+        } else {
+            // This Device Only
+            const key = UserFcmKey({ userId, sid: payload.sid });
+            const fcmToken = await this.cache.get({ key });
+            if (fcmToken) {
+                await this.userRepository.removeFcmToken(userId, fcmToken);
+                await this.cache.del({ key });
+            }
         }
         await createRevokeSession({ payload });
         return { loggedOut: true, allDevices: dto.action === LogoutEnum.ALL };

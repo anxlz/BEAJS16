@@ -3,6 +3,7 @@ import { NotificationTypeEnum } from "../../common/enum/index.js";
 import { ForbiddenException, NotFoundException } from "../../common/exception/index.js";
 import type { IComment, RawDocument } from "../../common/interface/index.js";
 import { CommentRepository, PostRepository } from "../../common/repository/index.js";
+import { PostAccessService } from "../../common/service/index.js";
 import { notificationsService, type NotificationsService } from "../notification/notification.service.js";
 import type { CreateCommentDto, UpdateCommentDto } from "./dto/index.js";
 
@@ -10,7 +11,8 @@ export class CommentService {
     constructor(
         private readonly commentRepository: CommentRepository = new CommentRepository(),
         private readonly postRepository: PostRepository = new PostRepository(),
-        private readonly notifications: NotificationsService = notificationsService
+        private readonly notifications: NotificationsService = notificationsService,
+        private readonly postAccess: PostAccessService = new PostAccessService(postRepository)
     ) {}
 
     private toComment(comment: RawDocument<IComment>) {
@@ -44,7 +46,7 @@ export class CommentService {
 
     // ---------- 1. Create Comment ----------
     async createComment(userId: string, postId: string, dto: CreateCommentDto) {
-        const post = await this.getPostOrFail(postId);
+        const post = await this.postAccess.getVisiblePost(userId, postId);
         const comment = await this.commentRepository.create({
             content: dto.content,
             postId: new Types.ObjectId(postId),
@@ -62,8 +64,8 @@ export class CommentService {
     }
 
     // ---------- 2. Get Post Comments ----------
-    async getPostComments(postId: string) {
-        await this.getPostOrFail(postId);
+    async getPostComments(viewerId: string, postId: string) {
+        await this.postAccess.getVisiblePost(viewerId, postId);
         const comments = await this.commentRepository.find({ postId }, undefined, { lean: true, sort: { createdAt: 1 } });
         return comments.map((comment) => this.toComment(comment));
     }

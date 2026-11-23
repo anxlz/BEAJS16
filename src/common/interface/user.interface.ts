@@ -17,6 +17,7 @@ export interface IUser {
     followers: Types.ObjectId[];
     following: Types.ObjectId[];
     followRequests: Types.ObjectId[];
+    friends?: Types.ObjectId[];
     fcmTokens?: string[];
     createdAt?: Date;
     updatedAt?: Date;

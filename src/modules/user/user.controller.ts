@@ -78,6 +78,27 @@ router.delete("/fcm-token", validation(validators.fcmToken), async (req, res) =>
     successResponse({ res, message: "FCM token removed", data });
 });
 
+// 6. Friend requests
+router.get("/friends", validation(validators.listConnections), async (req, res) => {
+    const data = await userService.listConnections(String(req.user._id), "friends", req.validate.query);
+    successResponse({ res, message: "Friends fetched", data });
+});
+
+router.get("/friend-requests", validation(validators.listFriendRequests), async (req, res) => {
+    const data = await userService.listFriendRequests(String(req.user._id), req.validate.query);
+    successResponse({ res, message: "Friend requests fetched", data });
+});
+
+router.patch("/friend-request/:requestId/accept", validation(validators.friendRequestIdOnly), async (req, res) => {
+    const data = await userService.acceptFriendRequest(String(req.user._id), req.validate.params.requestId);
+    successResponse({ res, message: "Friend request accepted", data });
+});
+
+router.delete("/friend-request/:requestId", validation(validators.friendRequestIdOnly), async (req, res) => {
+    const data = await userService.deleteFriendRequest(String(req.user._id), req.validate.params.requestId);
+    successResponse({ res, message: `Friend request ${data.status}`, data });
+});
+
 // Dynamic routes stay last
 router.get("/:userId", validation(validators.userIdOnly), async (req, res) => {
     const data = await userService.getUserProfile(String(req.user._id), req.validate.params.userId);
@@ -87,6 +108,11 @@ router.get("/:userId", validation(validators.userIdOnly), async (req, res) => {
 router.post("/:userId/follow", validation(validators.userIdOnly), async (req, res) => {
     const data = await userService.follow(String(req.user._id), req.validate.params.userId);
     successResponse({ res, status: 201, message: data.status === "pending" ? "Follow request sent" : "You are now following this user", data });
+});
+
+router.post("/:userId/friend-request", validation(validators.userIdOnly), async (req, res) => {
+    const data = await userService.sendFriendRequest(String(req.user._id), req.validate.params.userId);
+    successResponse({ res, status: 201, message: "Friend request sent", data });
 });
 
 router.delete("/:userId/follow", validation(validators.userIdOnly), async (req, res) => {

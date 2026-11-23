@@ -11,7 +11,7 @@ const uploadAttachments = cloudFileUpload({
     storageApproach: StorageApproachEnum.DISK,
     validation: fileValidation.image,
     maxSize: 5
-}).array("attachments", 5);
+}).array("attachments", 3);
 
 router.use(authentication());
 
@@ -35,7 +35,7 @@ router.get("/feed", validation(validators.getFeed), async (req, res) => {
 
 // 3. GET /post/:postId
 router.get("/:postId", validation(validators.postIdOnly), async (req, res) => {
-    const data = await postService.getPost(req.validate.params.postId);
+    const data = await postService.getPost(String(req.user._id), req.validate.params.postId);
     successResponse({ res, message: "Post fetched", data });
 });
 

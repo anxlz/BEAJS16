@@ -1,6 +1,6 @@
 # BEAJS16
 
-Social App - Notifications and FCM Push
+Social App - Notifications, Friend Requests and Posts
 
 ## Postman Documentation
 

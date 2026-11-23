@@ -16,7 +16,7 @@ router.post("/post/:postId", validation(validators.createComment), async (req, r
 
 // 2. GET /comment/post/:postId
 router.get("/post/:postId", validation(validators.postIdOnly), async (req, res) => {
-    const data = await commentService.getPostComments(req.validate.params.postId);
+    const data = await commentService.getPostComments(String(req.user._id), req.validate.params.postId);
     successResponse({ res, message: "Comments fetched", data });
 });
 

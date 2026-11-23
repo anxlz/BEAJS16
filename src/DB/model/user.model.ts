@@ -25,6 +25,7 @@ const userSchema = new Schema<IUser>(
         followers: [{ type: Schema.Types.ObjectId, ref: "User" }],
         following: [{ type: Schema.Types.ObjectId, ref: "User" }],
         followRequests: [{ type: Schema.Types.ObjectId, ref: "User" }],
+        friends: [{ type: Schema.Types.ObjectId, ref: "User" }],
         fcmTokens: { type: [String], default: [], select: false }
     },
     { timestamps: true }

@@ -7,7 +7,8 @@ export const validation = (schema: ZodType) => {
         const result = schema.safeParse({
             body: req.body ?? {},
             params: req.params,
-            query: req.query
+            query: req.query,
+            files: req.files
         });
 
         if (!result.success) {

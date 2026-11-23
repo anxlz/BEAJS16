@@ -10,6 +10,7 @@ export type RespondFollowRequestDto = z.infer<typeof validators.respondFollowReq
 export type UpdateSettingsDto = z.infer<typeof validators.updateSettings>["body"];
 export type ChangePasswordDto = z.infer<typeof validators.changePassword>["body"];
 export type FcmTokenDto = z.infer<typeof validators.fcmToken>["body"];
+export type ListFriendRequestsDto = z.infer<typeof validators.listFriendRequests>["query"];
 
 export interface IBasicUser {
     id: string;
@@ -26,4 +27,10 @@ export interface IPaginated<T> {
     page: number;
     limit: number;
     items: T[];
+}
+
+export interface IFriendRequestItem {
+    id: string;
+    createdAt?: Date;
+    user: { id: string; username: string; image: string | null } | null;
 }

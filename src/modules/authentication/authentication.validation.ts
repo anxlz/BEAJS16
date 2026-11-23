@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { generalValidationFields } from "../../common/utils/validation.js";
 
-const { username, email, password, phone, otp } = generalValidationFields;
+const { username, email, password, phone, otp, fcmToken } = generalValidationFields;
 
 const passwordsMatch = (data: { password: string; confirmPassword: string }) => data.password === data.confirmPassword;
 
@@ -26,11 +26,11 @@ export const resendConfirmEmail = z.object({
 });
 
 export const login = z.object({
-    body: z.strictObject({ email, password })
+    body: z.strictObject({ email, password, fcmToken: fcmToken.optional() })
 });
 
 export const loginWithGmail = z.object({
-    body: z.strictObject({ idToken: z.string().min(20) })
+    body: z.strictObject({ idToken: z.string().min(20), fcmToken: fcmToken.optional() })
 });
 
 export const logout = z.object({
